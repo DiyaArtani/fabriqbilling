@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Pencil, Plus, Power, Search, Trash2, X } from 'lucide-react';
 import type { MastersCollection, MasterType } from '../types/challan';
 import { api } from '../services/api';
-import { InventoryPage } from './InventoryPage';
+import { useBusiness } from '../context/BusinessContext';
 
 interface MastersPageProps {
   activeCategory: MasterType;
@@ -16,7 +16,6 @@ const MASTER_CATEGORIES: Array<{ key: MasterType; label: string; singular: strin
   { key: 'customers', label: 'Customers', singular: 'Customer' },
   { key: 'makers', label: 'Makers', singular: 'Maker' },
   { key: 'packaging', label: 'Packaging', singular: 'Packaging' },
-  { key: 'items', label: 'Items (Inventory)', singular: 'Inventory Item' },
 ];
 
 export const MastersPage: React.FC<MastersPageProps> = ({
@@ -26,6 +25,7 @@ export const MastersPage: React.FC<MastersPageProps> = ({
   onMastersUpdated,
   onToast,
 }) => {
+  const { businessId } = useBusiness();
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -73,9 +73,10 @@ export const MastersPage: React.FC<MastersPageProps> = ({
         payload = { name, active };
       }
 
+      if (!businessId) throw new Error('Business context is not ready.');
       const res = editingId
-        ? await api.updateMaster(activeCategory, editingId, payload)
-        : await api.createMaster(activeCategory, payload);
+        ? await api.updateMaster(businessId, activeCategory, editingId, payload)
+        : await api.createMaster(businessId, activeCategory, payload);
 
       onMastersUpdated(res.masters);
       setModalOpen(false);
@@ -92,7 +93,8 @@ export const MastersPage: React.FC<MastersPageProps> = ({
 
   const handleToggleActive = async (id: string, currentActive: boolean) => {
     try {
-      const res = await api.updateMaster(activeCategory, id, { active: !currentActive });
+      if (!businessId) throw new Error('Business context is not ready.');
+      const res = await api.updateMaster(businessId, activeCategory, id, { active: !currentActive });
       onMastersUpdated(res.masters);
       onToast('Status updated.', 'success');
     } catch (err) {
@@ -104,7 +106,8 @@ export const MastersPage: React.FC<MastersPageProps> = ({
     if (!confirmDeleteId) return;
     setSaving(true);
     try {
-      const res = await api.deleteMaster(activeCategory, confirmDeleteId);
+      if (!businessId) throw new Error('Business context is not ready.');
+      const res = await api.deleteMaster(businessId, activeCategory, confirmDeleteId);
       onMastersUpdated(res.masters);
       setConfirmDeleteId(null);
       onToast(`${currentMeta.singular} deleted.`, 'success');
@@ -144,16 +147,8 @@ export const MastersPage: React.FC<MastersPageProps> = ({
         ))}
       </div>
 
-      {activeCategory === 'items' ? (
-        <InventoryPage
-          embeddedInMasters
-          masters={masters}
-          onMastersUpdated={onMastersUpdated}
-          onToast={onToast}
-        />
-      ) : (
-        <div className="panel">
-          <div className="panel-header">
+      <div className="panel">
+        <div className="panel-header">
             <div>
               <h3 className="panel-title">{currentMeta.label} Master</h3>
               <p className="panel-subtitle">
@@ -265,7 +260,6 @@ export const MastersPage: React.FC<MastersPageProps> = ({
             </div>
           )}
         </div>
-      )}
 
       {/* Add / Edit Modal */}
       {modalOpen && (

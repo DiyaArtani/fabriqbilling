@@ -6,34 +6,66 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    // Business settings and sequential challan counter state
-    match /app_state/{docId} {
-      allow read, write: if isSignedIn();
+    function isPlatformAdmin() {
+      return isSignedIn() && request.auth.token.email == 'diyaartani003@gmail.com';
     }
 
-    // Master collections
-    match /customers/{id} {
-      allow read, write: if isSignedIn();
-    }
-    match /makers/{id} {
-      allow read, write: if isSignedIn();
-    }
-    match /packaging/{id} {
-      allow read, write: if isSignedIn();
-    }
-    match /items/{id} {
-      allow read, write: if isSignedIn();
+    function isOwnerOfBusiness(businessId) {
+      return isSignedIn()
+        && (
+          get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId == request.auth.uid
+          || isPlatformAdmin()
+        );
     }
 
-    // Challans, issued number registry, and idempotency ledger
-    match /challans/{id} {
-      allow read, write: if isSignedIn();
-    }
-    match /issuedChallanNumbers/{challanNumber} {
-      allow read, write: if isSignedIn();
-    }
-    match /idempotencyLedger/{idempotencyKey} {
-      allow read, write: if isSignedIn();
+    // One-User-One-Business root documents
+    match /businesses/{businessId} {
+      // Users can read only their own business (supports ownerId == request.auth.uid queries); platform admin can list all
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isPlatformAdmin());
+
+      // Users can create a business only for themselves (or platform admin can register a business)
+      allow create: if isSignedIn()
+        && (request.resource.data.ownerId == request.auth.uid || isPlatformAdmin())
+        && request.resource.data.businessName is string
+        && request.resource.data.businessName.size() > 0;
+
+      // Only the owner (or platform admin) can update, and ownerId cannot be modified
+      allow update: if isSignedIn()
+        && (resource.data.ownerId == request.auth.uid || isPlatformAdmin())
+        && request.resource.data.ownerId == resource.data.ownerId;
+
+      // Only the owner (or platform admin) can delete their business
+      allow delete: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isPlatformAdmin());
+
+      // Business-scoped settings and sequential challan counter state
+      match /app_state/{docId} {
+        allow read, write: if isOwnerOfBusiness(businessId);
+      }
+
+      // Business-scoped master collections
+      match /customers/{id} {
+        allow read, write: if isOwnerOfBusiness(businessId);
+      }
+      match /makers/{id} {
+        allow read, write: if isOwnerOfBusiness(businessId);
+      }
+      match /packaging/{id} {
+        allow read, write: if isOwnerOfBusiness(businessId);
+      }
+      match /items/{id} {
+        allow read, write: if isOwnerOfBusiness(businessId);
+      }
+
+      // Business-scoped challans, issued number registry, and idempotency ledger
+      match /challans/{id} {
+        allow read, write: if isOwnerOfBusiness(businessId);
+      }
+      match /issuedChallanNumbers/{challanNumber} {
+        allow read, write: if isOwnerOfBusiness(businessId);
+      }
+      match /idempotencyLedger/{idempotencyKey} {
+        allow read, write: if isOwnerOfBusiness(businessId);
+      }
     }
   }
 }

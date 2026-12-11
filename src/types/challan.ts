@@ -135,9 +135,33 @@ export interface DashboardStats {
 }
 
 export interface UserSession {
+  uid?: string;
   email: string;
   displayName: string;
   role: 'admin' | 'operator';
+}
+
+export interface RegisteredBusiness {
+  id: string;
+  ownerId: string;
+  ownerEmail: string;
+  ownerName: string;
+  businessName: string;
+  tagline: string;
+  address: string;
+  proprietorName: string;
+  signatoryTitle: string;
+  contactNumber: string;
+  logoDataUrl: string | null;
+  status: 'Active' | 'Inactive';
+  challansCount?: number;
+  totalBilledAmount?: number;
+  totalQuantity?: number;
+  customersCount?: number;
+  itemsCount?: number;
+  lastLoginAt: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface BootstrapResponse {

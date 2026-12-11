@@ -4,8 +4,11 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
+  query,
   runTransaction,
   setDoc,
+  where,
   type Firestore,
 } from 'firebase/firestore';
 import type {
@@ -21,6 +24,7 @@ import type {
   MastersCollection,
   MasterType,
   PackagingMaster,
+  RegisteredBusiness,
   SequenceState,
 } from '../types/challan';
 import { requireDb } from './firebase';
@@ -28,16 +32,17 @@ import { requireDb } from './firebase';
 const APP_STATE_COLLECTION = 'app_state';
 const SETTINGS_DOC_ID = 'settings';
 const SEQUENCE_DOC_ID = 'sequence';
+const BUSINESSES_COLLECTION = 'businesses';
 const CHALLANS_COLLECTION = 'challans';
 const ISSUED_NUMBERS_COLLECTION = 'issuedChallanNumbers';
 const IDEMPOTENCY_COLLECTION = 'idempotencyLedger';
 
 export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
-  businessName: 'Soham',
-  tagline: 'HAR HAR MAHADEV',
-  address: 'ULHASNAGAR 421005',
-  proprietorName: 'Soham Washers',
-  signatoryTitle: 'Authorised Signatory/Prop',
+  businessName: '',
+  tagline: '',
+  address: '',
+  proprietorName: '',
+  signatoryTitle: '',
   logoDataUrl: null,
   defaultPaperSize: 'A4',
   orientation: 'portrait',
@@ -51,6 +56,26 @@ export const DEFAULT_SEQUENCE_STATE: SequenceState = {
   nextAvailableNumber: 1001,
   lastAllocatedNumber: null,
 };
+
+function requireBusinessId(businessId: string): string {
+  const id = normalizeStr(businessId);
+  if (!id) {
+    throw new Error('Active business ID is missing. Please sign in again.');
+  }
+  return id;
+}
+
+function bizDoc(db: Firestore, businessId: string) {
+  return doc(db, BUSINESSES_COLLECTION, businessId);
+}
+
+function bizCollection(db: Firestore, businessId: string, name: string) {
+  return collection(db, BUSINESSES_COLLECTION, businessId, name);
+}
+
+function bizSubDoc(db: Firestore, businessId: string, colName: string, docId: string) {
+  return doc(db, BUSINESSES_COLLECTION, businessId, colName, docId);
+}
 
 function normalizeStr(val: unknown): string {
   return typeof val === 'string' ? val.trim() : '';
@@ -204,12 +229,12 @@ function sortChallansNewestFirst(list: Challan[]): Challan[] {
   });
 }
 
-async function fetchAllMasters(db: Firestore): Promise<MastersCollection> {
+async function fetchAllMasters(db: Firestore, businessId: string): Promise<MastersCollection> {
   const [customersSnap, makersSnap, packagingSnap, itemsSnap] = await Promise.all([
-    getDocs(collection(db, 'customers')),
-    getDocs(collection(db, 'makers')),
-    getDocs(collection(db, 'packaging')),
-    getDocs(collection(db, 'items')),
+    getDocs(bizCollection(db, businessId, 'customers')),
+    getDocs(bizCollection(db, businessId, 'makers')),
+    getDocs(bizCollection(db, businessId, 'packaging')),
+    getDocs(bizCollection(db, businessId, 'items')),
   ]);
 
   const customers = sortByCreatedAsc(
@@ -228,35 +253,52 @@ async function fetchAllMasters(db: Firestore): Promise<MastersCollection> {
   return { customers, makers, packaging, items };
 }
 
-async function fetchAllChallans(db: Firestore): Promise<Challan[]> {
-  const challansSnap = await getDocs(collection(db, CHALLANS_COLLECTION));
+async function fetchAllChallans(db: Firestore, businessId: string): Promise<Challan[]> {
+  const challansSnap = await getDocs(bizCollection(db, businessId, CHALLANS_COLLECTION));
   const list = challansSnap.docs.map((d) => ({ ...(d.data() as Challan), id: d.id }));
   return sortChallansNewestFirst(list);
 }
 
-async function fetchStatsSnapshot(db: Firestore): Promise<DashboardStats> {
-  const [challans, masters] = await Promise.all([fetchAllChallans(db), fetchAllMasters(db)]);
+async function fetchStatsSnapshot(db: Firestore, businessId: string): Promise<DashboardStats> {
+  const [challans, masters] = await Promise.all([
+    fetchAllChallans(db, businessId),
+    fetchAllMasters(db, businessId),
+  ]);
   return computeDashboardStats(challans, masters);
 }
 
 export const api = {
-  async bootstrap(): Promise<BootstrapResponse> {
+  async bootstrap(businessId: string): Promise<BootstrapResponse> {
     const db = requireDb();
-    const settingsRef = doc(db, APP_STATE_COLLECTION, SETTINGS_DOC_ID);
-    const sequenceRef = doc(db, APP_STATE_COLLECTION, SEQUENCE_DOC_ID);
+    const bid = requireBusinessId(businessId);
+    const settingsRef = bizSubDoc(db, bid, APP_STATE_COLLECTION, SETTINGS_DOC_ID);
+    const sequenceRef = bizSubDoc(db, bid, APP_STATE_COLLECTION, SEQUENCE_DOC_ID);
 
     const [settingsSnap, sequenceSnap, masters, challans] = await Promise.all([
       getDoc(settingsRef),
       getDoc(sequenceRef),
-      fetchAllMasters(db),
-      fetchAllChallans(db),
+      fetchAllMasters(db, bid),
+      fetchAllChallans(db, bid),
     ]);
 
     let settings: BusinessSettings;
     if (settingsSnap.exists()) {
       settings = { ...DEFAULT_BUSINESS_SETTINGS, ...(settingsSnap.data() as Partial<BusinessSettings>) };
     } else {
-      settings = { ...DEFAULT_BUSINESS_SETTINGS };
+      const bizSnap = await getDoc(bizDoc(db, bid));
+      const bizData = bizSnap.exists() ? (bizSnap.data() as Partial<RegisteredBusiness>) : null;
+      settings = {
+        ...DEFAULT_BUSINESS_SETTINGS,
+        businessName: normalizeStr(bizData?.businessName) || DEFAULT_BUSINESS_SETTINGS.businessName,
+        address: normalizeStr(bizData?.address) || DEFAULT_BUSINESS_SETTINGS.address,
+        proprietorName:
+          normalizeStr(bizData?.proprietorName) ||
+          normalizeStr(bizData?.businessName) ||
+          DEFAULT_BUSINESS_SETTINGS.proprietorName,
+        tagline: normalizeStr(bizData?.tagline) || DEFAULT_BUSINESS_SETTINGS.tagline,
+        signatoryTitle:
+          normalizeStr(bizData?.signatoryTitle) || DEFAULT_BUSINESS_SETTINGS.signatoryTitle,
+      };
       await setDoc(settingsRef, settings);
     }
 
@@ -278,10 +320,12 @@ export const api = {
   },
 
   async createMaster(
+    businessId: string,
     type: MasterType,
     payload: Record<string, unknown>
   ): Promise<{ record: unknown; masters: MastersCollection }> {
     const db = requireDb();
+    const bid = requireBusinessId(businessId);
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
 
@@ -289,7 +333,7 @@ export const api = {
       const name = normalizeStr(payload.name);
       if (!name) throw new Error('Customer name is required.');
 
-      const existingSnap = await getDocs(collection(db, 'customers'));
+      const existingSnap = await getDocs(bizCollection(db, bid, 'customers'));
       const dup = existingSnap.docs
         .map((d) => d.data() as CustomerMaster)
         .find((c) => normalizeKey(c.name) === normalizeKey(name));
@@ -304,8 +348,8 @@ export const api = {
         createdAt: now,
         updatedAt: now,
       };
-      await setDoc(doc(db, 'customers', id), record);
-      const masters = await fetchAllMasters(db);
+      await setDoc(bizSubDoc(db, bid, 'customers', id), record);
+      const masters = await fetchAllMasters(db, bid);
       return { record, masters };
     }
 
@@ -313,7 +357,7 @@ export const api = {
       const name = normalizeStr(payload.name);
       if (!name) throw new Error('Maker name is required.');
 
-      const existingSnap = await getDocs(collection(db, 'makers'));
+      const existingSnap = await getDocs(bizCollection(db, bid, 'makers'));
       const dup = existingSnap.docs
         .map((d) => d.data() as MakerMaster)
         .find((m) => normalizeKey(m.name) === normalizeKey(name));
@@ -326,8 +370,8 @@ export const api = {
         createdAt: now,
         updatedAt: now,
       };
-      await setDoc(doc(db, 'makers', id), record);
-      const masters = await fetchAllMasters(db);
+      await setDoc(bizSubDoc(db, bid, 'makers', id), record);
+      const masters = await fetchAllMasters(db, bid);
       return { record, masters };
     }
 
@@ -335,7 +379,7 @@ export const api = {
       const name = normalizeStr(payload.name);
       if (!name) throw new Error('Packaging type is required.');
 
-      const existingSnap = await getDocs(collection(db, 'packaging'));
+      const existingSnap = await getDocs(bizCollection(db, bid, 'packaging'));
       const dup = existingSnap.docs
         .map((d) => d.data() as PackagingMaster)
         .find((p) => normalizeKey(p.name) === normalizeKey(name));
@@ -348,8 +392,8 @@ export const api = {
         createdAt: now,
         updatedAt: now,
       };
-      await setDoc(doc(db, 'packaging', id), record);
-      const masters = await fetchAllMasters(db);
+      await setDoc(bizSubDoc(db, bid, 'packaging', id), record);
+      const masters = await fetchAllMasters(db, bid);
       return { record, masters };
     }
 
@@ -372,7 +416,7 @@ export const api = {
       }
       const quantity = roundQty(rawQty);
 
-      const existingSnap = await getDocs(collection(db, 'items'));
+      const existingSnap = await getDocs(bizCollection(db, bid, 'items'));
       const newKey = itemIdentityKey({ name, jcNo, mkNo, partyName, makerName, fabric });
       const dup = existingSnap.docs
         .map((d) => normalizeItemRecord({ ...(d.data() as ItemMaster), id: d.id }))
@@ -406,8 +450,8 @@ export const api = {
         createdAt: now,
         updatedAt: now,
       };
-      await setDoc(doc(db, 'items', id), record);
-      const masters = await fetchAllMasters(db);
+      await setDoc(bizSubDoc(db, bid, 'items', id), record);
+      const masters = await fetchAllMasters(db, bid);
       return { record, masters };
     }
 
@@ -415,15 +459,17 @@ export const api = {
   },
 
   async updateMaster(
+    businessId: string,
     type: MasterType,
     id: string,
     payload: Record<string, unknown>
   ): Promise<{ record: unknown; masters: MastersCollection }> {
     const db = requireDb();
+    const bid = requireBusinessId(businessId);
     const now = new Date().toISOString();
 
     if (type === 'customers') {
-      const existingSnap = await getDocs(collection(db, 'customers'));
+      const existingSnap = await getDocs(bizCollection(db, bid, 'customers'));
       const list = existingSnap.docs.map((d) => ({ ...(d.data() as CustomerMaster), id: d.id }));
       const current = list.find((c) => c.id === id);
       if (!current) throw new Error('Customer not found.');
@@ -444,13 +490,13 @@ export const api = {
         active: payload.active !== undefined ? Boolean(payload.active) : current.active,
         updatedAt: now,
       };
-      await setDoc(doc(db, 'customers', id), updated);
-      const masters = await fetchAllMasters(db);
+      await setDoc(bizSubDoc(db, bid, 'customers', id), updated);
+      const masters = await fetchAllMasters(db, bid);
       return { record: updated, masters };
     }
 
     if (type === 'makers' || type === 'packaging') {
-      const existingSnap = await getDocs(collection(db, type));
+      const existingSnap = await getDocs(bizCollection(db, bid, type));
       const list = existingSnap.docs.map((d) => ({
         ...(d.data() as MakerMaster | PackagingMaster),
         id: d.id,
@@ -469,13 +515,13 @@ export const api = {
         active: payload.active !== undefined ? Boolean(payload.active) : current.active,
         updatedAt: now,
       };
-      await setDoc(doc(db, type, id), updated);
-      const masters = await fetchAllMasters(db);
+      await setDoc(bizSubDoc(db, bid, type, id), updated);
+      const masters = await fetchAllMasters(db, bid);
       return { record: updated, masters };
     }
 
     if (type === 'items') {
-      const existingSnap = await getDocs(collection(db, 'items'));
+      const existingSnap = await getDocs(bizCollection(db, bid, 'items'));
       const list = existingSnap.docs.map((d) =>
         normalizeItemRecord({ ...(d.data() as ItemMaster), id: d.id })
       );
@@ -534,35 +580,42 @@ export const api = {
         active: payload.active !== undefined ? Boolean(payload.active) : current.active,
         updatedAt: now,
       };
-      await setDoc(doc(db, 'items', id), updated);
-      const masters = await fetchAllMasters(db);
+      await setDoc(bizSubDoc(db, bid, 'items', id), updated);
+      const masters = await fetchAllMasters(db, bid);
       return { record: updated, masters };
     }
 
     throw new Error(`Unsupported master type: ${type}`);
   },
 
-  async deleteMaster(type: MasterType, id: string): Promise<{ masters: MastersCollection }> {
+  async deleteMaster(
+    businessId: string,
+    type: MasterType,
+    id: string
+  ): Promise<{ masters: MastersCollection }> {
     const db = requireDb();
-    const targetRef = doc(db, type, id);
+    const bid = requireBusinessId(businessId);
+    const targetRef = bizSubDoc(db, bid, type, id);
     const snap = await getDoc(targetRef);
     if (!snap.exists()) throw new Error('Record not found.');
     await deleteDoc(targetRef);
-    const masters = await fetchAllMasters(db);
+    const masters = await fetchAllMasters(db, bid);
     return { masters };
   },
 
   async adjustInventoryStock(
+    businessId: string,
     id: string,
     delta: number
   ): Promise<{ record: ItemMaster; masters: MastersCollection }> {
     const db = requireDb();
+    const bid = requireBusinessId(businessId);
     if (!Number.isFinite(delta) || delta === 0) {
       throw new Error('Stock adjustment quantity must be a non-zero number.');
     }
 
     const updatedRecord = await runTransaction(db, async (tx) => {
-      const itemRef = doc(db, 'items', id);
+      const itemRef = bizSubDoc(db, bid, 'items', id);
       const snap = await tx.get(itemRef);
       if (!snap.exists()) throw new Error('Inventory item not found.');
 
@@ -583,16 +636,18 @@ export const api = {
       return updated;
     });
 
-    const masters = await fetchAllMasters(db);
+    const masters = await fetchAllMasters(db, bid);
     return { record: updatedRecord, masters };
   },
 
   async createChallan(
+    businessId: string,
     payload: ChallanDraftPayload,
     idempotencyKey: string,
     userEmail: string
   ): Promise<{ challan: Challan; sequence: SequenceState; stats: DashboardStats; duplicate: boolean }> {
     const db = requireDb();
+    const bid = requireBusinessId(businessId);
 
     if (!payload.date || !normalizeStr(payload.date)) {
       throw new Error('Challan date is required.');
@@ -614,12 +669,12 @@ export const api = {
     const bagsText = normalizeStr(payload.bagsText);
 
     const txResult = await runTransaction(db, async (tx) => {
-      const settingsRef = doc(db, APP_STATE_COLLECTION, SETTINGS_DOC_ID);
-      const sequenceRef = doc(db, APP_STATE_COLLECTION, SEQUENCE_DOC_ID);
-      const customerRef = doc(db, 'customers', payload.customerId);
-      const makerRef = payload.makerId ? doc(db, 'makers', payload.makerId) : null;
-      const packingRef = payload.packingId ? doc(db, 'packaging', payload.packingId) : null;
-      const idempRef = idempotencyKey ? doc(db, IDEMPOTENCY_COLLECTION, idempotencyKey) : null;
+      const settingsRef = bizSubDoc(db, bid, APP_STATE_COLLECTION, SETTINGS_DOC_ID);
+      const sequenceRef = bizSubDoc(db, bid, APP_STATE_COLLECTION, SEQUENCE_DOC_ID);
+      const customerRef = bizSubDoc(db, bid, 'customers', payload.customerId);
+      const makerRef = payload.makerId ? bizSubDoc(db, bid, 'makers', payload.makerId) : null;
+      const packingRef = payload.packingId ? bizSubDoc(db, bid, 'packaging', payload.packingId) : null;
+      const idempRef = idempotencyKey ? bizSubDoc(db, bid, IDEMPOTENCY_COLLECTION, idempotencyKey) : null;
 
       // 1. All reads MUST happen before any writes in Firestore transactions
       const [settingsSnap, sequenceSnap, customerSnap, makerSnap, packingSnap, idempSnap] =
@@ -639,7 +694,7 @@ export const api = {
       if (idempSnap && idempSnap.exists()) {
         const existingId = (idempSnap.data() as { challanId?: string }).challanId;
         if (existingId) {
-          const existingChallanSnap = await tx.get(doc(db, CHALLANS_COLLECTION, existingId));
+          const existingChallanSnap = await tx.get(bizSubDoc(db, bid, CHALLANS_COLLECTION, existingId));
           if (existingChallanSnap.exists()) {
             return {
               challan: { ...(existingChallanSnap.data() as Challan), id: existingChallanSnap.id },
@@ -654,13 +709,17 @@ export const api = {
         throw new Error('Please select a valid Customer.');
       }
 
-      const itemSnaps = await Promise.all(itemIds.map((id) => tx.get(doc(db, 'items', id))));
+      const itemSnaps = await Promise.all(
+        itemIds.map((id) => tx.get(bizSubDoc(db, bid, 'items', id)))
+      );
 
       let candidate = Math.max(sequence.startingNumber, sequence.nextAvailableNumber);
       // Probe until an unissued challan number is found
       // eslint-disable-next-line no-constant-condition
       while (true) {
-        const issuedSnap = await tx.get(doc(db, ISSUED_NUMBERS_COLLECTION, String(candidate)));
+        const issuedSnap = await tx.get(
+          bizSubDoc(db, bid, ISSUED_NUMBERS_COLLECTION, String(candidate))
+        );
         if (!issuedSnap.exists()) {
           break;
         }
@@ -752,14 +811,14 @@ export const api = {
       }
 
       for (const upd of itemUpdates) {
-        tx.update(doc(db, 'items', upd.id), {
+        tx.update(bizSubDoc(db, bid, 'items', upd.id), {
           quantity: upd.nextQuantity,
           updatedAt: now,
         });
       }
 
-      tx.set(doc(db, CHALLANS_COLLECTION, challanId), challan);
-      tx.set(doc(db, ISSUED_NUMBERS_COLLECTION, String(allocatedNumber)), {
+      tx.set(bizSubDoc(db, bid, CHALLANS_COLLECTION, challanId), challan);
+      tx.set(bizSubDoc(db, bid, ISSUED_NUMBERS_COLLECTION, String(allocatedNumber)), {
         challanNumber: allocatedNumber,
         challanId,
         issuedAt: now,
@@ -774,15 +833,17 @@ export const api = {
       return { challan, sequence: nextSequence, duplicate: false };
     });
 
-    const stats = await fetchStatsSnapshot(db);
+    const stats = await fetchStatsSnapshot(db, bid);
     return { ...txResult, stats };
   },
 
   async updateChallan(
+    businessId: string,
     id: string,
     payload: ChallanDraftPayload
   ): Promise<{ challan: Challan; stats: DashboardStats }> {
     const db = requireDb();
+    const bid = requireBusinessId(businessId);
     const { sanitized, totalQty, totalAmount } = sanitizeLineItems(payload.items || []);
     const hasAtLeastOneItem = sanitized.some(
       (row) => row.itemName || row.qty !== '' || row.jcNo || row.mkNo
@@ -794,7 +855,7 @@ export const api = {
     const bagsText = normalizeStr(payload.bagsText);
 
     const updatedChallan = await runTransaction(db, async (tx) => {
-      const challanRef = doc(db, CHALLANS_COLLECTION, id);
+      const challanRef = bizSubDoc(db, bid, CHALLANS_COLLECTION, id);
       const existingSnap = await tx.get(challanRef);
       if (!existingSnap.exists()) {
         throw new Error('Challan not found.');
@@ -802,9 +863,9 @@ export const api = {
 
       const existing = { ...(existingSnap.data() as Challan), id: existingSnap.id };
 
-      const customerRef = payload.customerId ? doc(db, 'customers', payload.customerId) : null;
-      const makerRef = payload.makerId ? doc(db, 'makers', payload.makerId) : null;
-      const packingRef = payload.packingId ? doc(db, 'packaging', payload.packingId) : null;
+      const customerRef = payload.customerId ? bizSubDoc(db, bid, 'customers', payload.customerId) : null;
+      const makerRef = payload.makerId ? bizSubDoc(db, bid, 'makers', payload.makerId) : null;
+      const packingRef = payload.packingId ? bizSubDoc(db, bid, 'packaging', payload.packingId) : null;
 
       const prevUsage = aggregateItemQuantities(existing.items || []);
       const nextUsage = aggregateItemQuantities(sanitized);
@@ -816,7 +877,7 @@ export const api = {
         customerRef ? tx.get(customerRef) : Promise.resolve(null),
         makerRef ? tx.get(makerRef) : Promise.resolve(null),
         packingRef ? tx.get(packingRef) : Promise.resolve(null),
-        ...changedItemIds.map((itemId) => tx.get(doc(db, 'items', itemId))),
+        ...changedItemIds.map((itemId) => tx.get(bizSubDoc(db, bid, 'items', itemId))),
       ]);
 
       const customer =
@@ -864,7 +925,7 @@ export const api = {
 
       const now = new Date().toISOString();
       for (const upd of inventoryUpdates) {
-        tx.update(doc(db, 'items', upd.id), {
+        tx.update(bizSubDoc(db, bid, 'items', upd.id), {
           quantity: upd.nextQuantity,
           updatedAt: now,
         });
@@ -912,15 +973,16 @@ export const api = {
       return updated;
     });
 
-    const stats = await fetchStatsSnapshot(db);
+    const stats = await fetchStatsSnapshot(db, bid);
     return { challan: updatedChallan, stats };
   },
 
-  async deleteChallan(id: string): Promise<{ stats: DashboardStats }> {
+  async deleteChallan(businessId: string, id: string): Promise<{ stats: DashboardStats }> {
     const db = requireDb();
+    const bid = requireBusinessId(businessId);
 
     await runTransaction(db, async (tx) => {
-      const challanRef = doc(db, CHALLANS_COLLECTION, id);
+      const challanRef = bizSubDoc(db, bid, CHALLANS_COLLECTION, id);
       const challanSnap = await tx.get(challanRef);
       if (!challanSnap.exists()) {
         throw new Error('Challan not found.');
@@ -929,11 +991,11 @@ export const api = {
       const removed = { ...(challanSnap.data() as Challan), id: challanSnap.id };
       const usedByItem = aggregateItemQuantities(removed.items || []);
       const itemIds = Array.from(usedByItem.keys());
-      const issuedRef = doc(db, ISSUED_NUMBERS_COLLECTION, String(removed.challanNumber));
+      const issuedRef = bizSubDoc(db, bid, ISSUED_NUMBERS_COLLECTION, String(removed.challanNumber));
 
       const [issuedSnap, ...itemSnaps] = await Promise.all([
         tx.get(issuedRef),
-        ...itemIds.map((itemId) => tx.get(doc(db, 'items', itemId))),
+        ...itemIds.map((itemId) => tx.get(bizSubDoc(db, bid, 'items', itemId))),
       ]);
 
       const now = new Date().toISOString();
@@ -946,7 +1008,7 @@ export const api = {
             ...(itemSnap.data() as ItemMaster),
             id: itemSnap.id,
           });
-          tx.update(doc(db, 'items', itemId), {
+          tx.update(bizSubDoc(db, bid, 'items', itemId), {
             quantity: roundQty(invItem.quantity + qty),
             updatedAt: now,
           });
@@ -966,26 +1028,30 @@ export const api = {
       });
     });
 
-    const stats = await fetchStatsSnapshot(db);
+    const stats = await fetchStatsSnapshot(db, bid);
     return { stats };
   },
 
-  async updateSettings(payload: {
-    settings?: Partial<BusinessSettings>;
-    startingNumber?: number;
-    confirmStartingNumberChange?: boolean;
-  }): Promise<{ settings: BusinessSettings; sequence: SequenceState }> {
+  async updateSettings(
+    businessId: string,
+    payload: {
+      settings?: Partial<BusinessSettings>;
+      startingNumber?: number;
+      confirmStartingNumberChange?: boolean;
+    }
+  ): Promise<{ settings: BusinessSettings; sequence: SequenceState }> {
     const db = requireDb();
+    const bid = requireBusinessId(businessId);
 
     let issuedNumbers: number[] = [];
     if (payload.startingNumber !== undefined) {
-      const issuedSnap = await getDocs(collection(db, ISSUED_NUMBERS_COLLECTION));
+      const issuedSnap = await getDocs(bizCollection(db, bid, ISSUED_NUMBERS_COLLECTION));
       issuedNumbers = issuedSnap.docs.map((d) => Number(d.id) || 0);
     }
 
     return runTransaction(db, async (tx) => {
-      const settingsRef = doc(db, APP_STATE_COLLECTION, SETTINGS_DOC_ID);
-      const sequenceRef = doc(db, APP_STATE_COLLECTION, SEQUENCE_DOC_ID);
+      const settingsRef = bizSubDoc(db, bid, APP_STATE_COLLECTION, SETTINGS_DOC_ID);
+      const sequenceRef = bizSubDoc(db, bid, APP_STATE_COLLECTION, SEQUENCE_DOC_ID);
 
       const [settingsSnap, sequenceSnap] = await Promise.all([
         tx.get(settingsRef),
@@ -1006,7 +1072,7 @@ export const api = {
           ...nextSettings,
           businessName:
             s.businessName !== undefined
-              ? normalizeStr(s.businessName) || 'Soham'
+              ? normalizeStr(s.businessName)
               : nextSettings.businessName,
           tagline: s.tagline !== undefined ? normalizeStr(s.tagline) : nextSettings.tagline,
           address: s.address !== undefined ? normalizeStr(s.address) : nextSettings.address,
@@ -1073,5 +1139,292 @@ export const api = {
       tx.set(sequenceRef, nextSequence);
       return { settings: nextSettings, sequence: nextSequence };
     });
+  },
+
+  async getBusinessByOwnerId(ownerId: string): Promise<RegisteredBusiness | null> {
+    const db = requireDb();
+    const uid = normalizeStr(ownerId);
+    if (!uid) return null;
+
+    const q = query(
+      collection(db, BUSINESSES_COLLECTION),
+      where('ownerId', '==', uid),
+      limit(1)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return null;
+
+    const d = snap.docs[0];
+    const data = d.data() as Partial<RegisteredBusiness>;
+    return {
+      id: d.id,
+      ownerId: data.ownerId || uid,
+      ownerEmail: data.ownerEmail || '',
+      ownerName: data.ownerName || '',
+      businessName: data.businessName || 'Unnamed Business',
+      tagline: data.tagline || '',
+      address: data.address || '',
+      proprietorName: data.proprietorName || '',
+      signatoryTitle: data.signatoryTitle || DEFAULT_BUSINESS_SETTINGS.signatoryTitle,
+      contactNumber: data.contactNumber || '',
+      logoDataUrl: data.logoDataUrl ?? null,
+      status: data.status === 'Inactive' ? 'Inactive' : 'Active',
+      challansCount: typeof data.challansCount === 'number' ? data.challansCount : 0,
+      totalBilledAmount: typeof data.totalBilledAmount === 'number' ? data.totalBilledAmount : 0,
+      totalQuantity: typeof data.totalQuantity === 'number' ? data.totalQuantity : 0,
+      customersCount: typeof data.customersCount === 'number' ? data.customersCount : 0,
+      itemsCount: typeof data.itemsCount === 'number' ? data.itemsCount : 0,
+      lastLoginAt: data.lastLoginAt || data.updatedAt || data.createdAt || '',
+      createdAt: data.createdAt || '',
+      updatedAt: data.updatedAt || '',
+    };
+  },
+
+  async createBusinessForOwner(params: {
+    ownerId: string;
+    ownerEmail: string;
+    ownerName: string;
+    businessName: string;
+    address?: string;
+    proprietorName?: string;
+    contactNumber?: string;
+    tagline?: string;
+    signatoryTitle?: string;
+    logoDataUrl?: string | null;
+    startingNumber?: number;
+    defaultItemRows?: number;
+  }): Promise<RegisteredBusiness> {
+    const db = requireDb();
+    const ownerId = normalizeStr(params.ownerId);
+    if (!ownerId) throw new Error('Authenticated user ID is required to create a business.');
+
+    const existing = await this.getBusinessByOwnerId(ownerId);
+    if (existing) {
+      return existing;
+    }
+
+    const businessName = normalizeStr(params.businessName);
+    if (!businessName) throw new Error('Business name is required.');
+
+    const businessId = `biz_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const now = new Date().toISOString();
+    const proprietorName =
+      normalizeStr(params.proprietorName) || normalizeStr(params.ownerName) || businessName;
+    const address = normalizeStr(params.address);
+    const tagline = normalizeStr(params.tagline);
+    const signatoryTitle = normalizeStr(params.signatoryTitle) || 'Authorised Signatory/Prop';
+    const logoDataUrl = params.logoDataUrl ?? null;
+    const startingNumber =
+      params.startingNumber && Number.isFinite(params.startingNumber) && params.startingNumber >= 1
+        ? Math.floor(params.startingNumber)
+        : DEFAULT_SEQUENCE_STATE.startingNumber;
+    const defaultItemRows =
+      params.defaultItemRows && Number.isFinite(params.defaultItemRows)
+        ? Math.min(50, Math.max(5, Math.floor(params.defaultItemRows)))
+        : DEFAULT_BUSINESS_SETTINGS.defaultItemRows;
+
+    const record: RegisteredBusiness = {
+      id: businessId,
+      ownerId,
+      ownerEmail: normalizeStr(params.ownerEmail),
+      ownerName: normalizeStr(params.ownerName) || proprietorName,
+      businessName,
+      tagline,
+      address,
+      proprietorName,
+      signatoryTitle,
+      contactNumber: normalizeStr(params.contactNumber),
+      logoDataUrl,
+      status: 'Active',
+      challansCount: 0,
+      totalBilledAmount: 0,
+      totalQuantity: 0,
+      customersCount: 0,
+      itemsCount: 0,
+      lastLoginAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const initialSettings: BusinessSettings = {
+      ...DEFAULT_BUSINESS_SETTINGS,
+      businessName,
+      tagline,
+      address,
+      proprietorName,
+      signatoryTitle,
+      logoDataUrl,
+      defaultItemRows,
+    };
+
+    const initialSequence: SequenceState = {
+      startingNumber,
+      nextAvailableNumber: startingNumber,
+      lastAllocatedNumber: null,
+    };
+
+    await setDoc(bizDoc(db, businessId), record);
+    await Promise.all([
+      setDoc(bizSubDoc(db, businessId, APP_STATE_COLLECTION, SETTINGS_DOC_ID), initialSettings),
+      setDoc(bizSubDoc(db, businessId, APP_STATE_COLLECTION, SEQUENCE_DOC_ID), initialSequence),
+    ]);
+
+    return record;
+  },
+
+  async syncBusinessUsage(
+    businessId: string,
+    settings: BusinessSettings,
+    stats?: DashboardStats
+  ): Promise<void> {
+    const db = requireDb();
+    const bid = requireBusinessId(businessId);
+    const ref = bizDoc(db, bid);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+
+    const existing = snap.data() as RegisteredBusiness;
+    const now = new Date().toISOString();
+    await setDoc(ref, {
+      ...existing,
+      id: bid,
+      ownerId: existing.ownerId,
+      businessName: normalizeStr(settings.businessName) || existing.businessName,
+      tagline: normalizeStr(settings.tagline),
+      address: normalizeStr(settings.address),
+      proprietorName: normalizeStr(settings.proprietorName) || existing.proprietorName,
+      signatoryTitle: normalizeStr(settings.signatoryTitle) || existing.signatoryTitle,
+      logoDataUrl: settings.logoDataUrl ?? existing.logoDataUrl ?? null,
+      challansCount: stats ? stats.totalChallans : (existing.challansCount ?? 0),
+      totalBilledAmount: stats ? stats.totalAmount : (existing.totalBilledAmount ?? 0),
+      totalQuantity: stats ? stats.totalQuantity : (existing.totalQuantity ?? 0),
+      customersCount: stats ? stats.totalCustomers : (existing.customersCount ?? 0),
+      itemsCount: stats ? stats.totalItems : (existing.itemsCount ?? 0),
+      lastLoginAt: now,
+      updatedAt: now,
+    });
+  },
+
+  async listRegisteredBusinesses(): Promise<RegisteredBusiness[]> {
+    const db = requireDb();
+    const snap = await getDocs(collection(db, BUSINESSES_COLLECTION));
+    const list = snap.docs.map((d) => {
+      const data = d.data() as Partial<RegisteredBusiness>;
+      return {
+        id: d.id,
+        ownerId: data.ownerId || d.id,
+        ownerEmail: data.ownerEmail || '',
+        ownerName: data.ownerName || '',
+        businessName: data.businessName || 'Unnamed Business',
+        tagline: data.tagline || '',
+        address: data.address || '',
+        proprietorName: data.proprietorName || '',
+        signatoryTitle: data.signatoryTitle || '',
+        contactNumber: data.contactNumber || '',
+        logoDataUrl: data.logoDataUrl ?? null,
+        status: data.status === 'Inactive' ? 'Inactive' : 'Active',
+        challansCount: typeof data.challansCount === 'number' ? data.challansCount : 0,
+        totalBilledAmount: typeof data.totalBilledAmount === 'number' ? data.totalBilledAmount : 0,
+        totalQuantity: typeof data.totalQuantity === 'number' ? data.totalQuantity : 0,
+        customersCount: typeof data.customersCount === 'number' ? data.customersCount : 0,
+        itemsCount: typeof data.itemsCount === 'number' ? data.itemsCount : 0,
+        lastLoginAt: data.lastLoginAt || data.updatedAt || data.createdAt || '',
+        createdAt: data.createdAt || '',
+        updatedAt: data.updatedAt || '',
+      } satisfies RegisteredBusiness;
+    });
+    return list.sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
+  },
+
+  async createRegisteredBusiness(payload: {
+    businessName: string;
+    proprietorName?: string;
+    ownerName?: string;
+    ownerEmail: string;
+    contactNumber?: string;
+    address?: string;
+    tagline?: string;
+    signatoryTitle?: string;
+    status?: 'Active' | 'Inactive';
+  }): Promise<RegisteredBusiness> {
+    const db = requireDb();
+    const businessName = normalizeStr(payload.businessName);
+    const ownerEmail = normalizeStr(payload.ownerEmail);
+    if (!businessName) throw new Error('Business name is required.');
+    if (!ownerEmail) throw new Error('Owner email is required.');
+
+    const existing = await this.listRegisteredBusinesses();
+    const dup = existing.find(
+      (b) => normalizeKey(b.ownerEmail) === normalizeKey(ownerEmail)
+    );
+    if (dup) {
+      throw new Error(`A business with email "${dup.ownerEmail}" is already registered.`);
+    }
+
+    const id = `biz_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const now = new Date().toISOString();
+    const record: RegisteredBusiness = {
+      id,
+      ownerId: id,
+      ownerEmail,
+      ownerName: normalizeStr(payload.ownerName) || normalizeStr(payload.proprietorName) || businessName,
+      businessName,
+      tagline: normalizeStr(payload.tagline),
+      address: normalizeStr(payload.address),
+      proprietorName: normalizeStr(payload.proprietorName) || businessName,
+      signatoryTitle: normalizeStr(payload.signatoryTitle) || 'Authorised Signatory/Prop',
+      contactNumber: normalizeStr(payload.contactNumber),
+      logoDataUrl: null,
+      status: payload.status === 'Inactive' ? 'Inactive' : 'Active',
+      lastLoginAt: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+    await setDoc(doc(db, BUSINESSES_COLLECTION, id), record);
+    return record;
+  },
+
+  async updateRegisteredBusiness(
+    id: string,
+    payload: Partial<Omit<RegisteredBusiness, 'id' | 'createdAt'>>
+  ): Promise<RegisteredBusiness> {
+    const db = requireDb();
+    const bizRef = doc(db, BUSINESSES_COLLECTION, id);
+    const snap = await getDoc(bizRef);
+    if (!snap.exists()) {
+      throw new Error('Registered business not found.');
+    }
+    const current = snap.data() as RegisteredBusiness;
+    const now = new Date().toISOString();
+    const updated: RegisteredBusiness = {
+      ...current,
+      ...payload,
+      id,
+      businessName:
+        payload.businessName !== undefined
+          ? normalizeStr(payload.businessName) || current.businessName
+          : current.businessName,
+      ownerEmail:
+        payload.ownerEmail !== undefined ? normalizeStr(payload.ownerEmail) : current.ownerEmail,
+      ownerName:
+        payload.ownerName !== undefined ? normalizeStr(payload.ownerName) : current.ownerName,
+      proprietorName:
+        payload.proprietorName !== undefined
+          ? normalizeStr(payload.proprietorName)
+          : current.proprietorName,
+      address: payload.address !== undefined ? normalizeStr(payload.address) : current.address,
+      tagline: payload.tagline !== undefined ? normalizeStr(payload.tagline) : current.tagline,
+      signatoryTitle:
+        payload.signatoryTitle !== undefined
+          ? normalizeStr(payload.signatoryTitle)
+          : current.signatoryTitle,
+      contactNumber:
+        payload.contactNumber !== undefined
+          ? normalizeStr(payload.contactNumber)
+          : current.contactNumber,
+      updatedAt: now,
+    };
+    await setDoc(bizRef, updated);
+    return updated;
   },
 };

@@ -28,6 +28,7 @@ import type { ChallanExportInput } from '../exports/excelExporter';
 import { downloadChallanExcel } from '../exports/excelExporter';
 import { downloadChallanPdf } from '../exports/pdfExporter';
 import { api } from '../services/api';
+import { useBusiness } from '../context/BusinessContext';
 import {
   calculateRowAmount,
   calculateTotals,
@@ -75,6 +76,7 @@ export const ChallanFormPage: React.FC<ChallanFormPageProps> = ({
   onCancelEdit,
   onToast,
 }) => {
+  const { businessId } = useBusiness();
   const defaultRows = settings.defaultItemRows || 15;
 
   const [customerId, setCustomerId] = useState('');
@@ -393,13 +395,16 @@ export const ChallanFormPage: React.FC<ChallanFormPageProps> = ({
         items: rows,
       };
 
+      if (!businessId) {
+        throw new Error('Business context is not ready.');
+      }
       if (editingChallan) {
-        const res = await api.updateChallan(editingChallan.id, payload);
+        const res = await api.updateChallan(businessId, editingChallan.id, payload);
         setLastSavedChallan(res.challan);
         onChallanSaved(res.challan);
         onToast(`Challan #${res.challan.challanNumber} updated successfully.`, 'success');
       } else {
-        const res = await api.createChallan(payload, idempotencyKeyRef.current, userEmail);
+        const res = await api.createChallan(businessId, payload, idempotencyKeyRef.current, userEmail);
         setLastSavedChallan(res.challan);
         onChallanSaved(res.challan, res.sequence);
         onToast(`Challan #${res.challan.challanNumber} saved permanently.`, 'success');

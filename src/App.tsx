@@ -21,6 +21,7 @@ import {
   Package,
   RefreshCw,
   Settings,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import type {
@@ -29,6 +30,7 @@ import type {
   DashboardStats,
   MastersCollection,
   MasterType,
+  RegisteredBusiness,
   SequenceState,
   UserSession,
 } from './types/challan';
@@ -36,6 +38,7 @@ import { api, DEFAULT_BUSINESS_SETTINGS, DEFAULT_SEQUENCE_STATE } from './servic
 import {
   auth,
   googleProvider,
+  isAdminEmail,
   isFirebaseConfigured,
   missingFirebaseEnvKeys,
   requireAuth,
@@ -46,7 +49,9 @@ import { AllChallansPage } from './pages/AllChallansPage';
 import { InventoryPage } from './pages/InventoryPage';
 import { MastersPage } from './pages/MastersPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { AdminPage } from './pages/AdminPage';
 import { ChallanPreviewModal } from './components/ChallanPreviewModal';
+import { useBusiness } from './context/BusinessContext';
 
 type NavView = 'dashboard' | 'create' | 'challans' | 'inventory' | 'masters' | 'settings';
 
@@ -60,9 +65,10 @@ function mapFirebaseUserToSession(user: FirebaseUser): UserSession {
   const email = user.email || '';
   const fallbackName = email ? email.split('@')[0] : 'Operator';
   return {
+    uid: user.uid,
     email,
     displayName: user.displayName?.trim() || fallbackName,
-    role: 'admin',
+    role: isAdminEmail(email) ? 'admin' : 'operator',
   };
 }
 
@@ -98,16 +104,33 @@ const MASTER_SUB_LINKS: Array<{ key: MasterType; label: string }> = [
   { key: 'customers', label: 'Customers' },
   { key: 'makers', label: 'Makers' },
   { key: 'packaging', label: 'Packaging' },
-  { key: 'items', label: 'Items (Inventory)' },
 ];
 
 export default function App() {
+  const {
+    businessId,
+    businessLoading,
+    businessError,
+    needsBusinessSetup,
+    resolveBusinessForUser,
+    createBusinessForCurrentUser,
+    setActiveBusiness,
+    clearBusiness,
+  } = useBusiness();
+
   const [session, setSession] = useState<UserSession | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(() => !isFirebaseConfigured);
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginName, setLoginName] = useState('');
+  const [regBusinessName, setRegBusinessName] = useState('');
+  const [regBusinessAddress, setRegBusinessAddress] = useState('');
+  const [regTagline, setRegTagline] = useState('');
+  const [regProprietorName, setRegProprietorName] = useState('');
+  const [regSignatoryTitle, setRegSignatoryTitle] = useState('');
+  const [regStartingNumber, setRegStartingNumber] = useState('');
+  const [regDefaultItemRows, setRegDefaultItemRows] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authNotice, setAuthNotice] = useState('');
@@ -142,6 +165,8 @@ export default function App() {
 
   const [editingChallan, setEditingChallan] = useState<Challan | null>(null);
   const [viewingChallan, setViewingChallan] = useState<Challan | null>(null);
+  const [impersonatedBusiness, setImpersonatedBusiness] = useState<RegisteredBusiness | null>(null);
+  const [baseSettings, setBaseSettings] = useState<BusinessSettings | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const pushToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
@@ -153,21 +178,40 @@ export default function App() {
   }, []);
 
   const loadBootstrap = useCallback(async () => {
+    if (!businessId) return;
     setLoading(true);
     setLoadError('');
     try {
-      const data = await api.bootstrap();
-      setSettings(data.settings);
+      const data = await api.bootstrap(businessId);
+      setBaseSettings(data.settings);
+      setSettings(
+        impersonatedBusiness
+          ? {
+              ...data.settings,
+              businessName: impersonatedBusiness.businessName,
+              tagline: impersonatedBusiness.tagline,
+              address: impersonatedBusiness.address,
+              proprietorName: impersonatedBusiness.proprietorName,
+              signatoryTitle: impersonatedBusiness.signatoryTitle || data.settings.signatoryTitle,
+              logoDataUrl: impersonatedBusiness.logoDataUrl ?? data.settings.logoDataUrl,
+            }
+          : data.settings
+      );
       setSequence(data.sequence);
       setMasters(data.masters);
       setChallans(data.challans);
       setStats(data.stats);
+      if (session && session.role !== 'admin' && !impersonatedBusiness) {
+        api.syncBusinessUsage(businessId, data.settings, data.stats).catch(() => {
+          // Non-blocking sync for usage metrics
+        });
+      }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Failed to connect to database');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [businessId, impersonatedBusiness, session]);
 
   useEffect(() => {
     if (!isFirebaseConfigured || !auth) {
@@ -180,6 +224,7 @@ export default function App() {
         setSession(mapFirebaseUserToSession(user));
       } else {
         setSession(null);
+        clearBusiness();
         setChallans([]);
         setMasters({ customers: [], makers: [], packaging: [], items: [] });
         setStats({
@@ -195,15 +240,24 @@ export default function App() {
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [clearBusiness]);
 
-  const sessionEmail = session?.email || null;
+  const isAdmin = session?.role === 'admin';
+  const sessionUid = session?.uid || null;
 
   useEffect(() => {
-    if (sessionEmail) {
+    if (!session || !sessionUid) return;
+    if (!isAdmin) {
+      resolveBusinessForUser(session);
+    }
+  }, [session, sessionUid, isAdmin, resolveBusinessForUser]);
+
+  useEffect(() => {
+    if (!sessionUid || !businessId) return;
+    if (!isAdmin || impersonatedBusiness) {
       loadBootstrap();
     }
-  }, [sessionEmail, loadBootstrap]);
+  }, [sessionUid, businessId, isAdmin, impersonatedBusiness, loadBootstrap]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -218,8 +272,9 @@ export default function App() {
         const displayName = loginName.trim();
         if (displayName) {
           await updateProfile(cred.user, { displayName });
-          setSession((prev) => (prev ? { ...prev, displayName } : prev));
         }
+        const newSession = mapFirebaseUserToSession(cred.user);
+        setSession(displayName ? { ...newSession, displayName } : newSession);
       } else {
         await signInWithEmailAndPassword(firebaseAuth, email, loginPassword);
       }
@@ -274,6 +329,9 @@ export default function App() {
       pushToast(formatFirebaseAuthError(err), 'error');
     } finally {
       setSession(null);
+      clearBusiness();
+      setImpersonatedBusiness(null);
+      setBaseSettings(null);
       setEditingChallan(null);
       setViewingChallan(null);
       setLoadError('');
@@ -282,6 +340,45 @@ export default function App() {
       setAuthMode('signin');
       setActiveView('dashboard');
     }
+  };
+
+  const handleLoginAsBusiness = (business: RegisteredBusiness) => {
+    if (!baseSettings) {
+      setBaseSettings(settings);
+    }
+    setImpersonatedBusiness(business);
+    setActiveBusiness(business);
+    setSettings((prev) => ({
+      ...prev,
+      businessName: business.businessName,
+      tagline: business.tagline,
+      address: business.address,
+      proprietorName: business.proprietorName,
+      signatoryTitle: business.signatoryTitle || prev.signatoryTitle,
+      logoDataUrl: business.logoDataUrl ?? prev.logoDataUrl,
+    }));
+    setActiveView('dashboard');
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.history.replaceState(null, '', '/');
+    }
+    setMobileMenuOpen(false);
+    pushToast(
+      `Logged in as ${business.businessName} (${business.ownerEmail || business.ownerName})`,
+      'success'
+    );
+  };
+
+  const handleExitImpersonation = () => {
+    setImpersonatedBusiness(null);
+    clearBusiness();
+    if (baseSettings) {
+      setSettings(baseSettings);
+    }
+    if (typeof window !== 'undefined' && window.location.pathname !== '/admin') {
+      window.history.replaceState(null, '', '/admin');
+    }
+    setMobileMenuOpen(false);
+    pushToast('Returned to Admin Portal.', 'success');
   };
 
   const navigateTo = (view: NavView, category?: MasterType) => {
@@ -313,7 +410,8 @@ export default function App() {
   };
 
   const handleDeleteChallan = async (id: string) => {
-    await api.deleteChallan(id);
+    if (!businessId) throw new Error('Business context is not ready.');
+    await api.deleteChallan(businessId, id);
     await loadBootstrap();
   };
 
@@ -448,10 +546,10 @@ export default function App() {
 
           {authMode === 'signup' && (
             <div className="field">
-              <label className="field-label">Operator Name</label>
+              <label className="field-label">Your Name</label>
               <input
                 className="input"
-                placeholder="e.g. Admin"
+                placeholder="e.g. Rajesh Patel"
                 value={loginName}
                 onChange={(e) => setLoginName(e.target.value)}
                 disabled={authSubmitting}
@@ -580,6 +678,274 @@ export default function App() {
     );
   }
 
+  if (!isAdmin && businessLoading && !businessId) {
+    return (
+      <div className="login-page">
+        <div className="login-card" style={{ textAlign: 'center' }}>
+          <div
+            style={{
+              fontFamily: "Georgia, 'Times New Roman', serif",
+              fontSize: 30,
+              fontWeight: 700,
+              color: '#40372f',
+              lineHeight: 1.15,
+            }}
+          >
+            Fabriq Billing
+          </div>
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+            Loading your business workspace...
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isAdmin && !businessId && (needsBusinessSetup || businessError)) {
+    const handleCompleteSetup = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!regBusinessName.trim()) {
+        setAuthError('Business Name is required.');
+        return;
+      }
+      setAuthError('');
+      setAuthSubmitting(true);
+      try {
+        await createBusinessForCurrentUser(session, {
+          businessName: regBusinessName.trim(),
+          tagline: regTagline.trim(),
+          address: regBusinessAddress.trim(),
+          proprietorName: regProprietorName.trim(),
+          signatoryTitle: regSignatoryTitle.trim() || undefined,
+          startingNumber: regStartingNumber ? Number(regStartingNumber) : undefined,
+          defaultItemRows: regDefaultItemRows ? Number(regDefaultItemRows) : undefined,
+        });
+        setRegBusinessName('');
+        setRegTagline('');
+        setRegBusinessAddress('');
+        setRegProprietorName('');
+        setRegSignatoryTitle('');
+        setRegStartingNumber('');
+        setRegDefaultItemRows('');
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Failed to save business settings.');
+      } finally {
+        setAuthSubmitting(false);
+      }
+    };
+
+    return (
+      <div className="login-page">
+        <form className="login-card" style={{ maxWidth: 560 }} onSubmit={handleCompleteSetup}>
+          <div style={{ textAlign: 'center' }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '0.06em' }}>
+              INITIAL BUSINESS SETTINGS
+            </div>
+            <div
+              style={{
+                fontFamily: "Georgia, 'Times New Roman', serif",
+                fontSize: 28,
+                fontWeight: 700,
+                color: '#40372f',
+                lineHeight: 1.15,
+                marginTop: 4,
+              }}
+            >
+              Fabriq Billing
+            </div>
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
+              Fill in your business &amp; challan settings for {session.email} to continue
+            </div>
+          </div>
+
+          {(businessError || authError) && (
+            <div className="alert-banner alert-error">{authError || businessError}</div>
+          )}
+
+          <div className="form-grid-2" style={{ gap: 12 }}>
+            <div className="field">
+              <label className="field-label">Business Name *</label>
+              <input
+                className="input"
+                required
+                placeholder="e.g. Acme Textiles"
+                value={regBusinessName}
+                onChange={(e) => setRegBusinessName(e.target.value)}
+                disabled={authSubmitting}
+              />
+            </div>
+
+            <div className="field">
+              <label className="field-label">Business Tagline</label>
+              <input
+                className="input"
+                placeholder="e.g. Quality Fabrics & Processing"
+                value={regTagline}
+                onChange={(e) => setRegTagline(e.target.value)}
+                disabled={authSubmitting}
+              />
+            </div>
+
+            <div className="field">
+              <label className="field-label">Proprietor / Firm Name</label>
+              <input
+                className="input"
+                placeholder="e.g. Rajesh Patel"
+                value={regProprietorName}
+                onChange={(e) => setRegProprietorName(e.target.value)}
+                disabled={authSubmitting}
+              />
+            </div>
+
+            <div className="field">
+              <label className="field-label">Authorised Signatory Label</label>
+              <input
+                className="input"
+                placeholder="e.g. Authorised Signatory/Prop"
+                value={regSignatoryTitle}
+                onChange={(e) => setRegSignatoryTitle(e.target.value)}
+                disabled={authSubmitting}
+              />
+            </div>
+          </div>
+
+          <div className="field">
+            <label className="field-label">Business Address</label>
+            <input
+              className="input"
+              placeholder="e.g. 12 Industrial Area, Mumbai 400001"
+              value={regBusinessAddress}
+              onChange={(e) => setRegBusinessAddress(e.target.value)}
+              disabled={authSubmitting}
+            />
+          </div>
+
+          <div className="form-grid-2" style={{ gap: 12 }}>
+            <div className="field">
+              <label className="field-label">Starting Challan Number</label>
+              <input
+                type="number"
+                min="1"
+                className="input mono"
+                placeholder="e.g. 1001"
+                value={regStartingNumber}
+                onChange={(e) => setRegStartingNumber(e.target.value)}
+                disabled={authSubmitting}
+              />
+            </div>
+
+            <div className="field">
+              <label className="field-label">Default Item Rows</label>
+              <input
+                type="number"
+                min="5"
+                max="50"
+                className="input tabular-nums"
+                placeholder="e.g. 15"
+                value={regDefaultItemRows}
+                onChange={(e) => setRegDefaultItemRows(e.target.value)}
+                disabled={authSubmitting}
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            className="btn btn-primary"
+            style={{ width: '100%' }}
+            disabled={authSubmitting}
+          >
+            {authSubmitting ? 'Saving Settings...' : 'Save Settings & Continue'}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ width: '100%' }}
+            onClick={handleLogout}
+            disabled={authSubmitting}
+          >
+            Sign Out
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  if (isAdmin && !impersonatedBusiness) {
+    return (
+      <div style={{ minHeight: '100vh', backgroundColor: 'var(--bg-canvas)', display: 'flex', flexDirection: 'column' }}>
+        <header
+          className="soham-topbar"
+          style={{
+            position: 'sticky',
+            top: 0,
+            zIndex: 20,
+            padding: '12px 24px',
+            borderBottom: '1px solid var(--border-subtle)',
+            backgroundColor: 'var(--bg-surface)',
+          }}
+        >
+          <div className="topbar-left" style={{ gap: 12 }}>
+            <div className="sidebar-logo-fallback" style={{ width: 34, height: 34, fontSize: 15 }}>
+              <ShieldCheck size={18} />
+            </div>
+            <div>
+              <h2 className="topbar-title">Fabriq Billing · Admin Portal</h2>
+              <div className="topbar-meta">
+                <span>Platform Administration</span>
+                <span>·</span>
+                <span>{session.email}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="topbar-right">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={handleLogout}
+              title="Log out"
+            >
+              <LogOut size={14} />
+              <span>Logout</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="soham-main" style={{ maxWidth: 1280, width: '100%', margin: '0 auto' }}>
+          <AdminPage
+            onLoginAsBusiness={handleLoginAsBusiness}
+            onToast={pushToast}
+          />
+        </main>
+
+        {toasts.length > 0 && (
+          <div className="toast-container">
+            {toasts.map((t) => (
+              <div key={t.id} className={`toast-item toast-${t.type}`}>
+                <span>{t.message}</span>
+                <button
+                  type="button"
+                  onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#ffffff',
+                    display: 'inline-flex',
+                    padding: 2,
+                  }}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="app-shell">
       <div
@@ -702,8 +1068,14 @@ export default function App() {
         <div className="sidebar-footer">
           <div className="session-box">
             <div style={{ minWidth: 0 }}>
-              <div className="session-user-name">{session.displayName}</div>
-              <div className="session-user-email">{session.email}</div>
+              <div className="session-user-name">
+                {impersonatedBusiness ? impersonatedBusiness.businessName : session.displayName}
+              </div>
+              <div className="session-user-email">
+                {impersonatedBusiness
+                  ? impersonatedBusiness.ownerEmail || impersonatedBusiness.ownerName
+                  : session.email}
+              </div>
             </div>
             <button
               type="button"
@@ -763,6 +1135,36 @@ export default function App() {
             )}
           </div>
         </header>
+
+        {impersonatedBusiness && (
+          <div
+            style={{
+              backgroundColor: '#fef3c7',
+              borderBottom: '1px solid #f59e0b',
+              color: '#78350f',
+              padding: '8px 24px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              fontSize: 13,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div>
+              <strong>Customer Session Active:</strong> Logged in as{' '}
+              <strong>{impersonatedBusiness.businessName}</strong>
+              {impersonatedBusiness.ownerEmail ? ` (${impersonatedBusiness.ownerEmail})` : ''}
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={handleExitImpersonation}
+            >
+              Exit to Admin Portal
+            </button>
+          </div>
+        )}
 
         <main className="soham-main">
           {loadError && (
@@ -849,6 +1251,10 @@ export default function App() {
                   onUpdated={(nextSettings, nextSeq) => {
                     setSettings(nextSettings);
                     setSequence(nextSeq);
+                    if (!isAdmin && !impersonatedBusiness && businessId) {
+                      setBaseSettings(nextSettings);
+                      api.syncBusinessUsage(businessId, nextSettings, stats).catch(() => {});
+                    }
                   }}
                   onToast={pushToast}
                 />

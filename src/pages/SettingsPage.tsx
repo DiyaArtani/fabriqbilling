@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Save, Trash2, Upload } from 'lucide-react';
 import type { BusinessSettings, SequenceState } from '../types/challan';
 import { api } from '../services/api';
+import { useBusiness } from '../context/BusinessContext';
 
 interface SettingsPageProps {
   settings: BusinessSettings;
@@ -16,6 +17,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onUpdated,
   onToast,
 }) => {
+  const { businessId } = useBusiness();
   const [businessName, setBusinessName] = useState(settings.businessName);
   const [tagline, setTagline] = useState(settings.tagline);
   const [address, setAddress] = useState(settings.address);
@@ -89,7 +91,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setError('');
     setSaving(true);
     try {
-      const res = await api.updateSettings({
+      if (!businessId) throw new Error('Business context is not ready.');
+      const res = await api.updateSettings(businessId, {
         settings: {
           businessName,
           tagline,
@@ -135,6 +138,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <input
                 className="input"
                 required
+                placeholder="e.g. Acme Textiles"
                 value={businessName}
                 onChange={(e) => setBusinessName(e.target.value)}
               />
@@ -144,6 +148,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <label className="field-label">Business Tagline</label>
               <input
                 className="input"
+                placeholder="e.g. Quality Fabrics & Processing"
                 value={tagline}
                 onChange={(e) => setTagline(e.target.value)}
               />
@@ -153,6 +158,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <label className="field-label">Business Address</label>
               <input
                 className="input"
+                placeholder="e.g. 12 Industrial Area, Mumbai 400001"
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
               />
@@ -162,6 +168,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <label className="field-label">Proprietor / Firm Name (Signature)</label>
               <input
                 className="input"
+                placeholder="e.g. Rajesh Patel"
                 value={proprietorName}
                 onChange={(e) => setProprietorName(e.target.value)}
               />
@@ -171,6 +178,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <label className="field-label">Authorised Signatory Label</label>
               <input
                 className="input"
+                placeholder="e.g. Authorised Signatory/Prop"
                 value={signatoryTitle}
                 onChange={(e) => setSignatoryTitle(e.target.value)}
               />
@@ -330,7 +338,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <div className="panel-header">
           <div>
             <h3 className="panel-title">Document Format Settings</h3>
-            <p className="panel-subtitle">Standard export defaults matching the SOHAM Excel template</p>
+            <p className="panel-subtitle">Standard export defaults for challan PDF and Excel exports</p>
           </div>
         </div>
         <div className="panel-body">

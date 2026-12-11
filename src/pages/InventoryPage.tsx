@@ -2,21 +2,21 @@ import React, { useMemo, useState } from 'react';
 import { PackagePlus, Pencil, Plus, Power, Search, Trash2, X } from 'lucide-react';
 import type { ItemMaster, MastersCollection } from '../types/challan';
 import { api } from '../services/api';
+import { useBusiness } from '../context/BusinessContext';
 import { formatNumberIN } from '../utils/formatters';
 
 interface InventoryPageProps {
   masters: MastersCollection;
   onMastersUpdated: (masters: MastersCollection) => void;
   onToast: (msg: string, type?: 'success' | 'error') => void;
-  embeddedInMasters?: boolean;
 }
 
 export const InventoryPage: React.FC<InventoryPageProps> = ({
   masters,
   onMastersUpdated,
   onToast,
-  embeddedInMasters = false,
 }) => {
+  const { businessId } = useBusiness();
   const [search, setSearch] = useState('');
   const [stockFilter, setStockFilter] = useState<'all' | 'in_stock' | 'out_of_stock'>('all');
 
@@ -153,9 +153,10 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
         quantity: qtyNum,
         active,
       };
+      if (!businessId) throw new Error('Business context is not ready.');
       const res = editingId
-        ? await api.updateMaster('items', editingId, payload)
-        : await api.createMaster('items', payload);
+        ? await api.updateMaster(businessId, 'items', editingId, payload)
+        : await api.createMaster(businessId, 'items', payload);
 
       onMastersUpdated(res.masters);
       setModalOpen(false);
@@ -182,7 +183,8 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
 
     setSaving(true);
     try {
-      const res = await api.adjustInventoryStock(adjustItem.id, delta);
+      if (!businessId) throw new Error('Business context is not ready.');
+      const res = await api.adjustInventoryStock(businessId, adjustItem.id, delta);
       onMastersUpdated(res.masters);
       setAdjustItem(null);
       setAdjustDelta('');
@@ -199,7 +201,8 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
 
   const handleToggleActive = async (item: ItemMaster) => {
     try {
-      const res = await api.updateMaster('items', item.id, { active: item.active === false });
+      if (!businessId) throw new Error('Business context is not ready.');
+      const res = await api.updateMaster(businessId, 'items', item.id, { active: item.active === false });
       onMastersUpdated(res.masters);
       onToast('Status updated.', 'success');
     } catch (err) {
@@ -211,7 +214,8 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
     if (!confirmDeleteItem) return;
     setSaving(true);
     try {
-      const res = await api.deleteMaster('items', confirmDeleteItem.id);
+      if (!businessId) throw new Error('Business context is not ready.');
+      const res = await api.deleteMaster(businessId, 'items', confirmDeleteItem.id);
       onMastersUpdated(res.masters);
       setConfirmDeleteItem(null);
       onToast(`"${confirmDeleteItem.name}" removed from inventory.`, 'success');
@@ -224,8 +228,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      {!embeddedInMasters && (
-        <div className="stats-grid stats-grid-4">
+      <div className="stats-grid stats-grid-4">
           <div className="stat-card">
             <span className="stat-label">Total Inventory Lots</span>
             <span className="stat-value">{summary.totalItems}</span>
@@ -247,14 +250,11 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
             <span className="stat-sub">Needs restock</span>
           </div>
         </div>
-      )}
 
       <div className="panel">
         <div className="panel-header">
           <div>
-            <h3 className="panel-title">
-              {embeddedInMasters ? 'Items & Inventory Master' : 'Inventory Management'}
-            </h3>
+            <h3 className="panel-title">Inventory Management</h3>
             <p className="panel-subtitle">
               Track stock by JC No., MK No., Party, Maker, Fabric & Item · Quantities auto-deduct when issued in a challan (rates are entered directly per bill)
             </p>

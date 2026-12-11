@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import type { MastersCollection, MasterType } from '../types/challan';
 import { api } from '../services/api';
+import { useBusiness } from '../context/BusinessContext';
 
 interface QuickAddMasterModalProps {
   isOpen: boolean;
@@ -25,6 +26,7 @@ export const QuickAddMasterModal: React.FC<QuickAddMasterModalProps> = ({
   onClose,
   onCreated,
 }) => {
+  const { businessId } = useBusiness();
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');
   const [contactNumber, setContactNumber] = useState('');
@@ -98,7 +100,10 @@ export const QuickAddMasterModal: React.FC<QuickAddMasterModalProps> = ({
         };
       }
 
-      const res = await api.createMaster(type, payload);
+      if (!businessId) {
+        throw new Error('Business context is not ready.');
+      }
+      const res = await api.createMaster(businessId, type, payload);
       onCreated(type, res.record, res.masters);
       onClose();
     } catch (err) {
