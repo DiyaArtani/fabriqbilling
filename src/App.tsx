@@ -1,0 +1,872 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import {
+  ChevronDown,
+  ChevronRight,
+  Database,
+  FilePlus2,
+  FileText,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Package,
+  RefreshCw,
+  Settings,
+  X,
+} from 'lucide-react';
+import type {
+  BusinessSettings,
+  Challan,
+  DashboardStats,
+  MastersCollection,
+  MasterType,
+  SequenceState,
+  UserSession,
+} from './types/challan';
+import { api, DEFAULT_BUSINESS_SETTINGS, DEFAULT_SEQUENCE_STATE } from './services/api';
+import {
+  auth,
+  googleProvider,
+  isFirebaseConfigured,
+  missingFirebaseEnvKeys,
+  requireAuth,
+} from './services/firebase';
+import { DashboardPage, challanToExportInput } from './pages/DashboardPage';
+import { ChallanFormPage } from './pages/ChallanFormPage';
+import { AllChallansPage } from './pages/AllChallansPage';
+import { InventoryPage } from './pages/InventoryPage';
+import { MastersPage } from './pages/MastersPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { ChallanPreviewModal } from './components/ChallanPreviewModal';
+
+type NavView = 'dashboard' | 'create' | 'challans' | 'inventory' | 'masters' | 'settings';
+
+interface ToastItem {
+  id: string;
+  message: string;
+  type: 'success' | 'error';
+}
+
+function mapFirebaseUserToSession(user: FirebaseUser): UserSession {
+  const email = user.email || '';
+  const fallbackName = email ? email.split('@')[0] : 'Operator';
+  return {
+    email,
+    displayName: user.displayName?.trim() || fallbackName,
+    role: 'admin',
+  };
+}
+
+function formatFirebaseAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+
+  switch (code) {
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/invalid-credential':
+    case 'auth/user-not-found':
+    case 'auth/wrong-password':
+      return 'Invalid email or password. Please check your credentials and try again.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Try signing in instead.';
+    case 'auth/weak-password':
+      return 'Password should be at least 6 characters long.';
+    case 'auth/too-many-requests':
+      return 'Too many failed attempts. Please wait a moment and try again.';
+    case 'auth/popup-closed-by-user':
+      return 'Google sign-in popup was closed before completing.';
+    case 'auth/operation-not-allowed':
+      return 'This sign-in provider is not enabled in Firebase Authentication Console.';
+    default:
+      return err instanceof Error ? err.message : 'Authentication failed.';
+  }
+}
+
+const MASTER_SUB_LINKS: Array<{ key: MasterType; label: string }> = [
+  { key: 'customers', label: 'Customers' },
+  { key: 'makers', label: 'Makers' },
+  { key: 'packaging', label: 'Packaging' },
+  { key: 'items', label: 'Items (Inventory)' },
+];
+
+export default function App() {
+  const [session, setSession] = useState<UserSession | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(() => !isFirebaseConfigured);
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginName, setLoginName] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authNotice, setAuthNotice] = useState('');
+
+  const [activeView, setActiveView] = useState<NavView>('dashboard');
+  const [masterCategory, setMasterCategory] = useState<MasterType>('customers');
+  const [mastersOpen, setMastersOpen] = useState(true);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+
+  const [settings, setSettings] = useState<BusinessSettings>(DEFAULT_BUSINESS_SETTINGS);
+  const [sequence, setSequence] = useState<SequenceState>(DEFAULT_SEQUENCE_STATE);
+
+  const [masters, setMasters] = useState<MastersCollection>({
+    customers: [],
+    makers: [],
+    packaging: [],
+    items: [],
+  });
+
+  const [challans, setChallans] = useState<Challan[]>([]);
+  const [stats, setStats] = useState<DashboardStats>({
+    totalChallans: 0,
+    challansToday: 0,
+    totalQuantity: 0,
+    totalAmount: 0,
+    totalCustomers: 0,
+    totalItems: 0,
+  });
+
+  const [editingChallan, setEditingChallan] = useState<Challan | null>(null);
+  const [viewingChallan, setViewingChallan] = useState<Challan | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const pushToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
+    const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev, { id, message, type }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4200);
+  }, []);
+
+  const loadBootstrap = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const data = await api.bootstrap();
+      setSettings(data.settings);
+      setSequence(data.sequence);
+      setMasters(data.masters);
+      setChallans(data.challans);
+      setStats(data.stats);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to connect to database');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured || !auth) {
+      setAuthReady(true);
+      return;
+    }
+
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      if (user) {
+        setSession(mapFirebaseUserToSession(user));
+      } else {
+        setSession(null);
+        setChallans([]);
+        setMasters({ customers: [], makers: [], packaging: [], items: [] });
+        setStats({
+          totalChallans: 0,
+          challansToday: 0,
+          totalQuantity: 0,
+          totalAmount: 0,
+          totalCustomers: 0,
+          totalItems: 0,
+        });
+      }
+      setAuthReady(true);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (session) {
+      loadBootstrap();
+    }
+  }, [session, loadBootstrap]);
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthNotice('');
+    setAuthSubmitting(true);
+    try {
+      const firebaseAuth = requireAuth();
+      const email = loginEmail.trim();
+      if (authMode === 'signup') {
+        const cred = await createUserWithEmailAndPassword(firebaseAuth, email, loginPassword);
+        const displayName = loginName.trim();
+        if (displayName) {
+          await updateProfile(cred.user, { displayName });
+        }
+        setSession(mapFirebaseUserToSession({ ...cred.user, displayName: displayName || cred.user.displayName }));
+      } else {
+        const cred = await signInWithEmailAndPassword(firebaseAuth, email, loginPassword);
+        setSession(mapFirebaseUserToSession(cred.user));
+      }
+      setLoginPassword('');
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setAuthError('');
+    setAuthNotice('');
+    setAuthSubmitting(true);
+    try {
+      const firebaseAuth = requireAuth();
+      const cred = await signInWithPopup(firebaseAuth, googleProvider);
+      setSession(mapFirebaseUserToSession(cred.user));
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    setAuthError('');
+    setAuthNotice('');
+    const email = loginEmail.trim();
+    if (!email) {
+      setAuthError('Enter your account email first to receive a password reset link.');
+      return;
+    }
+    setAuthSubmitting(true);
+    try {
+      const firebaseAuth = requireAuth();
+      await sendPasswordResetEmail(firebaseAuth, email);
+      setAuthNotice(`Password reset email sent to ${email}.`);
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      if (auth) {
+        await signOut(auth);
+      }
+    } catch (err) {
+      pushToast(formatFirebaseAuthError(err), 'error');
+    } finally {
+      setSession(null);
+      setEditingChallan(null);
+      setViewingChallan(null);
+    }
+  };
+
+  const navigateTo = (view: NavView, category?: MasterType) => {
+    if (view !== 'create') {
+      setEditingChallan(null);
+    }
+    if (category) {
+      setMasterCategory(category);
+    }
+    setActiveView(view);
+    setMobileMenuOpen(false);
+  };
+
+  const handleCreateNewChallan = () => {
+    setEditingChallan(null);
+    setActiveView('create');
+    setMobileMenuOpen(false);
+  };
+
+  const handleEditChallan = (ch: Challan) => {
+    setEditingChallan(ch);
+    setActiveView('create');
+    setMobileMenuOpen(false);
+  };
+
+  const handleChallanSaved = async () => {
+    // Reload full bootstrap state so stats, challan list, and sequence counter are 100% synced
+    await loadBootstrap();
+  };
+
+  const handleDeleteChallan = async (id: string) => {
+    await api.deleteChallan(id);
+    await loadBootstrap();
+  };
+
+  const handleMastersUpdated = async (updatedMasters: MastersCollection) => {
+    setMasters(updatedMasters);
+    const data = await api.bootstrap();
+    setStats(data.stats);
+  };
+
+  const pageTitle = (() => {
+    if (activeView === 'dashboard') return 'Dashboard';
+    if (activeView === 'create')
+      return editingChallan ? `Edit Challan #${editingChallan.challanNumber}` : 'Create New Challan';
+    if (activeView === 'challans') return 'All Challans';
+    if (activeView === 'inventory') return 'Inventory';
+    if (activeView === 'masters') {
+      const match = MASTER_SUB_LINKS.find((m) => m.key === masterCategory);
+      return `Masters · ${match?.label || 'Data'}`;
+    }
+    return 'Settings';
+  })();
+
+  if (!isFirebaseConfigured) {
+    return (
+      <div className="login-page">
+        <div className="login-card" style={{ maxWidth: 500 }}>
+          <div style={{ textAlign: 'center' }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)' }}>
+              FIREBASE SETUP REQUIRED
+            </div>
+            <div
+              style={{
+                fontFamily: "Georgia, 'Times New Roman', serif",
+                fontSize: 28,
+                fontWeight: 700,
+                color: '#40372f',
+                lineHeight: 1.2,
+                marginTop: 4,
+              }}
+            >
+              {settings.businessName || 'Soham'}
+            </div>
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
+              Add your Firebase Web App credentials in <code>.env.local</code> to enable login and
+              Cloud Firestore storage.
+            </div>
+          </div>
+
+          <div className="alert-banner alert-error" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
+            <strong>Missing environment variables:</strong>
+            <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12 }}>
+              {missingFirebaseEnvKeys.map((key) => (
+                <li key={key}>
+                  <code>{key}</code>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+            1. Open Firebase Console → Project Settings → Your apps (Web app).
+            <br />
+            2. Copy the config values into <code>.env.local</code> in the project root.
+            <br />
+            3. Restart the dev server (<code>npm run dev</code>).
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authReady) {
+    return (
+      <div className="login-page">
+        <div className="login-card" style={{ textAlign: 'center' }}>
+          <div style={{ fontSize: 14, color: 'var(--text-secondary)' }}>
+            Connecting to Firebase Authentication...
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!session) {
+    return (
+      <div className="login-page">
+        <form className="login-card" onSubmit={handleAuthSubmit}>
+          <div style={{ textAlign: 'center' }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)' }}>
+              {settings.tagline || 'HAR HAR MAHADEV'}
+            </div>
+            <div
+              style={{
+                fontFamily: "Georgia, 'Times New Roman', serif",
+                fontSize: 32,
+                fontWeight: 700,
+                color: '#40372f',
+                lineHeight: 1.15,
+              }}
+            >
+              {settings.businessName || 'Soham'}
+            </div>
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
+              Digital Challan Management System
+            </div>
+          </div>
+
+          {authError && <div className="alert-banner alert-error">{authError}</div>}
+          {authNotice && (
+            <div
+              className="alert-banner"
+              style={{ backgroundColor: '#ecfdf5', color: '#065f46', border: '1px solid #a7f3d0' }}
+            >
+              {authNotice}
+            </div>
+          )}
+
+          {authMode === 'signup' && (
+            <div className="field">
+              <label className="field-label">Operator Name</label>
+              <input
+                className="input"
+                placeholder="e.g. Soham Admin"
+                value={loginName}
+                onChange={(e) => setLoginName(e.target.value)}
+                disabled={authSubmitting}
+              />
+            </div>
+          )}
+
+          <div className="field">
+            <label className="field-label">Account Email</label>
+            <input
+              type="email"
+              className="input"
+              required
+              placeholder="operator@sohamwashers.in"
+              value={loginEmail}
+              onChange={(e) => setLoginEmail(e.target.value)}
+              disabled={authSubmitting}
+            />
+          </div>
+
+          <div className="field">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <label className="field-label">Password</label>
+              {authMode === 'signin' && (
+                <button
+                  type="button"
+                  onClick={handlePasswordReset}
+                  disabled={authSubmitting}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: 'var(--accent-primary)',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                >
+                  Forgot password?
+                </button>
+              )}
+            </div>
+            <input
+              type="password"
+              className="input"
+              required
+              minLength={6}
+              placeholder="Enter password"
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+              disabled={authSubmitting}
+            />
+          </div>
+
+          <button
+            type="submit"
+            className="btn btn-primary"
+            style={{ width: '100%' }}
+            disabled={authSubmitting}
+          >
+            {authSubmitting
+              ? 'Please wait...'
+              : authMode === 'signin'
+                ? 'Sign In to Workspace'
+                : 'Create Operator Account'}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ width: '100%' }}
+            onClick={handleGoogleSignIn}
+            disabled={authSubmitting}
+          >
+            Continue with Google
+          </button>
+
+          <div style={{ textAlign: 'center', fontSize: 12, color: 'var(--text-secondary)' }}>
+            {authMode === 'signin' ? (
+              <>
+                Need a new operator account?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signup');
+                    setAuthError('');
+                    setAuthNotice('');
+                  }}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: 'var(--accent-primary)',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                >
+                  Create account
+                </button>
+              </>
+            ) : (
+              <>
+                Already have an account?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signin');
+                    setAuthError('');
+                    setAuthNotice('');
+                  }}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: 'var(--accent-primary)',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                >
+                  Sign in
+                </button>
+              </>
+            )}
+          </div>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      <div
+        className={`sidebar-backdrop ${mobileMenuOpen ? 'open' : ''}`}
+        onClick={() => setMobileMenuOpen(false)}
+      />
+
+      {/* Left Sidebar */}
+      <aside className={`soham-sidebar ${mobileMenuOpen ? 'open' : ''}`}>
+        <div className="sidebar-brand">
+          {settings.logoDataUrl ? (
+            <img src={settings.logoDataUrl} alt="Logo" className="sidebar-logo-thumb" />
+          ) : (
+            <div className="sidebar-logo-fallback">S</div>
+          )}
+          <div style={{ minWidth: 0 }}>
+            <h1 className="sidebar-brand-title">{settings.businessName || 'SOHAM'}</h1>
+            <p className="sidebar-brand-sub">{settings.proprietorName || 'Soham Washers'}</p>
+          </div>
+        </div>
+
+        <nav className="sidebar-nav">
+          <button
+            type="button"
+            className={`nav-item-btn ${activeView === 'dashboard' ? 'active' : ''}`}
+            onClick={() => navigateTo('dashboard')}
+          >
+            <span className="nav-item-left">
+              <LayoutDashboard size={17} />
+              <span>Dashboard</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-item-btn ${activeView === 'create' ? 'active' : ''}`}
+            onClick={handleCreateNewChallan}
+          >
+            <span className="nav-item-left">
+              <FilePlus2 size={17} />
+              <span>Create New Challan</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-item-btn ${activeView === 'challans' ? 'active' : ''}`}
+            onClick={() => navigateTo('challans')}
+          >
+            <span className="nav-item-left">
+              <FileText size={17} />
+              <span>All Challans</span>
+            </span>
+            <span className="nav-count">{challans.length}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-item-btn ${activeView === 'inventory' ? 'active' : ''}`}
+            onClick={() => navigateTo('inventory')}
+          >
+            <span className="nav-item-left">
+              <Package size={17} />
+              <span>Inventory</span>
+            </span>
+            <span className="nav-count">{masters.items.length}</span>
+          </button>
+
+          <div>
+            <button
+              type="button"
+              className={`nav-item-btn ${activeView === 'masters' ? 'active' : ''}`}
+              onClick={() => {
+                setMastersOpen((prev) => !prev);
+                if (activeView !== 'masters') {
+                  navigateTo('masters', masterCategory);
+                }
+              }}
+            >
+              <span className="nav-item-left">
+                <Database size={17} />
+                <span>Masters</span>
+              </span>
+              {mastersOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+            </button>
+
+            {mastersOpen && (
+              <div className="nav-sublist">
+                {MASTER_SUB_LINKS.map((sub) => (
+                  <button
+                    key={sub.key}
+                    type="button"
+                    className={`nav-sub-btn ${
+                      activeView === 'masters' && masterCategory === sub.key ? 'active' : ''
+                    }`}
+                    onClick={() => navigateTo('masters', sub.key)}
+                  >
+                    <span>{sub.label}</span>
+                    <span className="nav-count">{masters[sub.key].length}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className={`nav-item-btn ${activeView === 'settings' ? 'active' : ''}`}
+            onClick={() => navigateTo('settings')}
+          >
+            <span className="nav-item-left">
+              <Settings size={17} />
+              <span>Settings</span>
+            </span>
+          </button>
+        </nav>
+
+        <div className="sidebar-footer">
+          <div className="session-box">
+            <div style={{ minWidth: 0 }}>
+              <div className="session-user-name">{session.displayName}</div>
+              <div className="session-user-email">{session.email}</div>
+            </div>
+            <button
+              type="button"
+              className="btn-sidebar-logout"
+              onClick={handleLogout}
+              title="Log out"
+            >
+              <LogOut size={13} />
+              <span>Logout</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Workspace */}
+      <div className="soham-workspace">
+        <header className="soham-topbar">
+          <div className="topbar-left">
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open navigation"
+            >
+              <Menu size={18} />
+            </button>
+            <div>
+              <h2 className="topbar-title">{pageTitle}</h2>
+              <div className="topbar-meta">
+                <span>Next Challan: #{sequence.nextAvailableNumber}</span>
+                <span>·</span>
+                <span>{settings.address}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="topbar-right">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={loadBootstrap}
+              disabled={loading}
+              title="Refresh data"
+            >
+              <RefreshCw size={14} />
+              <span>Refresh</span>
+            </button>
+            {activeView !== 'create' && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={handleCreateNewChallan}
+              >
+                <FilePlus2 size={14} />
+                <span>Create New Challan</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="soham-main">
+          {loadError && (
+            <div className="alert-banner alert-error">
+              <span>{loadError}</span>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={loadBootstrap}>
+                Retry
+              </button>
+            </div>
+          )}
+
+          {loading && challans.length === 0 ? (
+            <div className="panel">
+              <div className="empty-state">
+                <p className="empty-state-title">Loading SOHAM Digital Challan workspace...</p>
+              </div>
+            </div>
+          ) : (
+            <>
+              {activeView === 'dashboard' && (
+                <DashboardPage
+                  stats={stats}
+                  challans={challans}
+                  settings={settings}
+                  onCreateNew={handleCreateNewChallan}
+                  onViewChallan={(ch) => setViewingChallan(ch)}
+                  onEditChallan={handleEditChallan}
+                  onToast={pushToast}
+                />
+              )}
+
+              {activeView === 'create' && (
+                <ChallanFormPage
+                  settings={settings}
+                  sequence={sequence}
+                  masters={masters}
+                  editingChallan={editingChallan}
+                  userEmail={session.email}
+                  onMastersUpdated={handleMastersUpdated}
+                  onChallanSaved={handleChallanSaved}
+                  onCancelEdit={() => {
+                    setEditingChallan(null);
+                    setActiveView('challans');
+                  }}
+                  onToast={pushToast}
+                />
+              )}
+
+              {activeView === 'challans' && (
+                <AllChallansPage
+                  challans={challans}
+                  masters={masters}
+                  settings={settings}
+                  onCreateNew={handleCreateNewChallan}
+                  onViewChallan={(ch) => setViewingChallan(ch)}
+                  onEditChallan={handleEditChallan}
+                  onDeleteChallan={handleDeleteChallan}
+                  onToast={pushToast}
+                />
+              )}
+
+              {activeView === 'inventory' && (
+                <InventoryPage
+                  masters={masters}
+                  onMastersUpdated={handleMastersUpdated}
+                  onToast={pushToast}
+                />
+              )}
+
+              {activeView === 'masters' && (
+                <MastersPage
+                  activeCategory={masterCategory}
+                  masters={masters}
+                  onSelectCategory={(cat) => setMasterCategory(cat)}
+                  onMastersUpdated={handleMastersUpdated}
+                  onToast={pushToast}
+                />
+              )}
+
+              {activeView === 'settings' && (
+                <SettingsPage
+                  settings={settings}
+                  sequence={sequence}
+                  onUpdated={(nextSettings, nextSeq) => {
+                    setSettings(nextSettings);
+                    setSequence(nextSeq);
+                  }}
+                  onToast={pushToast}
+                />
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* View Historical Challan Modal */}
+      <ChallanPreviewModal
+        isOpen={viewingChallan !== null}
+        data={viewingChallan ? challanToExportInput(viewingChallan, settings) : null}
+        onClose={() => setViewingChallan(null)}
+        onToast={pushToast}
+      />
+
+      {/* Toast Stack */}
+      {toasts.length > 0 && (
+        <div className="toast-container">
+          {toasts.map((t) => (
+            <div key={t.id} className={`toast-item toast-${t.type}`}>
+              <span>{t.message}</span>
+              <button
+                type="button"
+                onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: '#ffffff',
+                  display: 'inline-flex',
+                  padding: 2,
+                }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

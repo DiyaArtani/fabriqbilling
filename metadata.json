@@ -1,0 +1,6 @@
+{
+  "name": "SOHAM – Digital Challan Management System",
+  "description": "Digital Challan Management Web Application for SOHAM / Soham Washers with reusable master data, atomic sequential numbering, exact ExcelJS & PDF challan exports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

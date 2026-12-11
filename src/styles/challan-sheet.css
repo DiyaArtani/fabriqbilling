@@ -1,0 +1,183 @@
+/* Exact replica of the uploaded SOHAM Excel Challan Sheet (Columns A..J) */
+
+.challan-preview-scroll {
+  overflow-x: auto;
+  padding: 8px 0;
+  display: flex;
+  justify-content: center;
+}
+
+.challan-sheet {
+  width: 794px; /* A4 portrait width at 96dpi */
+  background-color: #ffffff;
+  color: #000000;
+  font-family: Calibri, Arial, Helvetica, sans-serif;
+  border: 2px solid #000000;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.challan-sheet-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.challan-sheet-table td,
+.challan-sheet-table th {
+  border: 1px solid #000000;
+  padding: 2px 5px;
+  vertical-align: middle;
+  color: #000000;
+  word-wrap: break-word;
+}
+
+/* Exact 10-column widths matching Excel A..J */
+.col-a { width: 6.4%; }
+.col-b { width: 11.9%; }
+.col-c { width: 11.9%; }
+.col-d { width: 11.0%; }
+.col-e { width: 11.0%; }
+.col-f { width: 9.2%; }
+.col-g { width: 6.4%; }
+.col-h { width: 6.4%; }
+.col-i { width: 11.9%; }
+.col-j { width: 13.9%; }
+
+.cs-tagline {
+  height: 26px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  background-color: #ffffff;
+}
+
+.cs-brand-row {
+  height: 68px;
+  background-color: #dce6f1;
+  text-align: center;
+  position: relative;
+}
+
+.cs-brand-inner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 60px;
+}
+
+.cs-brand-logo {
+  width: 50px;
+  height: 50px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.cs-brand-title {
+  font-family: 'Times New Roman', Georgia, serif;
+  font-size: 46px;
+  font-weight: 700;
+  color: #ff0000;
+  line-height: 1;
+}
+
+.cs-address-row {
+  height: 26px;
+  background-color: #f2f2f2;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.cs-meta-label {
+  text-align: center;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.cs-meta-label-lg {
+  text-align: center;
+  font-weight: 700;
+  font-size: 17px;
+  font-family: 'Times New Roman', Georgia, serif;
+}
+
+.cs-meta-value {
+  text-align: center;
+  font-weight: 600;
+  font-size: 13px;
+  white-space: pre-line;
+}
+
+.cs-row-meta {
+  height: 28px;
+}
+
+.cs-row-bags {
+  height: 24px;
+}
+
+.cs-th-blue {
+  background-color: #dce6f1;
+  text-align: center;
+  font-weight: 700;
+  font-size: 12px;
+  height: 25px;
+}
+
+.cs-item-row {
+  height: 27px;
+  font-size: 12.5px;
+}
+
+.cs-sr {
+  text-align: center;
+  font-weight: 700;
+}
+
+.cs-center {
+  text-align: center;
+}
+
+.cs-left {
+  text-align: left;
+  padding-left: 7px !important;
+}
+
+.cs-right {
+  text-align: right;
+  padding-right: 7px !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.cs-total-row {
+  height: 28px;
+  background-color: #dce6f1;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.cs-bottom-bar {
+  height: 28px;
+  background-color: #dce6f1;
+  font-weight: 700;
+  font-size: 13px;
+  text-align: center;
+  vertical-align: bottom !important;
+}
+
+.cs-sig-title {
+  height: 48px;
+  font-family: 'Times New Roman', Georgia, serif;
+  font-size: 19px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.cs-sig-sub {
+  height: 24px;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+}
