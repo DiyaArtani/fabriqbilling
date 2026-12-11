@@ -737,7 +737,7 @@ export const api = {
         businessSnapshot: { ...settings },
         createdAt: now,
         updatedAt: now,
-        createdBy: userEmail || 'owner@sohamwashers.local',
+        createdBy: userEmail || 'owner@fabriqbilling.local',
       };
 
       const nextSequence: SequenceState = {

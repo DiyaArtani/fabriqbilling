@@ -197,11 +197,13 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
+  const sessionEmail = session?.email || null;
+
   useEffect(() => {
-    if (session) {
+    if (sessionEmail) {
       loadBootstrap();
     }
-  }, [session, loadBootstrap]);
+  }, [sessionEmail, loadBootstrap]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -216,11 +218,10 @@ export default function App() {
         const displayName = loginName.trim();
         if (displayName) {
           await updateProfile(cred.user, { displayName });
+          setSession((prev) => (prev ? { ...prev, displayName } : prev));
         }
-        setSession(mapFirebaseUserToSession({ ...cred.user, displayName: displayName || cred.user.displayName }));
       } else {
-        const cred = await signInWithEmailAndPassword(firebaseAuth, email, loginPassword);
-        setSession(mapFirebaseUserToSession(cred.user));
+        await signInWithEmailAndPassword(firebaseAuth, email, loginPassword);
       }
       setLoginPassword('');
     } catch (err) {
@@ -236,8 +237,7 @@ export default function App() {
     setAuthSubmitting(true);
     try {
       const firebaseAuth = requireAuth();
-      const cred = await signInWithPopup(firebaseAuth, googleProvider);
-      setSession(mapFirebaseUserToSession(cred.user));
+      await signInWithPopup(firebaseAuth, googleProvider);
     } catch (err) {
       setAuthError(formatFirebaseAuthError(err));
     } finally {
@@ -276,6 +276,11 @@ export default function App() {
       setSession(null);
       setEditingChallan(null);
       setViewingChallan(null);
+      setLoadError('');
+      setAuthError('');
+      setAuthNotice('');
+      setAuthMode('signin');
+      setActiveView('dashboard');
     }
   };
 
@@ -312,10 +317,13 @@ export default function App() {
     await loadBootstrap();
   };
 
-  const handleMastersUpdated = async (updatedMasters: MastersCollection) => {
+  const handleMastersUpdated = (updatedMasters: MastersCollection) => {
     setMasters(updatedMasters);
-    const data = await api.bootstrap();
-    setStats(data.stats);
+    setStats((prev) => ({
+      ...prev,
+      totalCustomers: updatedMasters.customers.filter((c) => c.active !== false).length,
+      totalItems: updatedMasters.items.filter((i) => i.active !== false).length,
+    }));
   };
 
   const pageTitle = (() => {
@@ -349,7 +357,7 @@ export default function App() {
                 marginTop: 4,
               }}
             >
-              {settings.businessName || 'Soham'}
+              Fabriq Billing
             </div>
             <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
               Add your Firebase Web App credentials in <code>.env.local</code> to enable login and
@@ -384,8 +392,19 @@ export default function App() {
     return (
       <div className="login-page">
         <div className="login-card" style={{ textAlign: 'center' }}>
-          <div style={{ fontSize: 14, color: 'var(--text-secondary)' }}>
-            Connecting to Firebase Authentication...
+          <div
+            style={{
+              fontFamily: "Georgia, 'Times New Roman', serif",
+              fontSize: 30,
+              fontWeight: 700,
+              color: '#40372f',
+              lineHeight: 1.15,
+            }}
+          >
+            Fabriq Billing
+          </div>
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+            Checking authentication session...
           </div>
         </div>
       </div>
@@ -397,8 +416,8 @@ export default function App() {
       <div className="login-page">
         <form className="login-card" onSubmit={handleAuthSubmit}>
           <div style={{ textAlign: 'center' }}>
-            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)' }}>
-              {settings.tagline || 'HAR HAR MAHADEV'}
+            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '0.06em' }}>
+              WORKSPACE SIGN IN
             </div>
             <div
               style={{
@@ -407,12 +426,13 @@ export default function App() {
                 fontWeight: 700,
                 color: '#40372f',
                 lineHeight: 1.15,
+                marginTop: 4,
               }}
             >
-              {settings.businessName || 'Soham'}
+              Fabriq Billing
             </div>
             <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
-              Digital Challan Management System
+              Digital Challan &amp; Billing System
             </div>
           </div>
 
@@ -431,7 +451,7 @@ export default function App() {
               <label className="field-label">Operator Name</label>
               <input
                 className="input"
-                placeholder="e.g. Soham Admin"
+                placeholder="e.g. Admin"
                 value={loginName}
                 onChange={(e) => setLoginName(e.target.value)}
                 disabled={authSubmitting}
@@ -445,7 +465,7 @@ export default function App() {
               type="email"
               className="input"
               required
-              placeholder="operator@sohamwashers.in"
+              placeholder="operator@fabriqbilling.in"
               value={loginEmail}
               onChange={(e) => setLoginEmail(e.target.value)}
               disabled={authSubmitting}
@@ -573,11 +593,13 @@ export default function App() {
           {settings.logoDataUrl ? (
             <img src={settings.logoDataUrl} alt="Logo" className="sidebar-logo-thumb" />
           ) : (
-            <div className="sidebar-logo-fallback">S</div>
+            <div className="sidebar-logo-fallback">
+              {(settings.businessName || 'F').charAt(0).toUpperCase()}
+            </div>
           )}
           <div style={{ minWidth: 0 }}>
-            <h1 className="sidebar-brand-title">{settings.businessName || 'SOHAM'}</h1>
-            <p className="sidebar-brand-sub">{settings.proprietorName || 'Soham Washers'}</p>
+            <h1 className="sidebar-brand-title">{settings.businessName || 'Fabriq Billing'}</h1>
+            <p className="sidebar-brand-sub">{settings.proprietorName || 'Fabriq Billing'}</p>
           </div>
         </div>
 
@@ -755,7 +777,7 @@ export default function App() {
           {loading && challans.length === 0 ? (
             <div className="panel">
               <div className="empty-state">
-                <p className="empty-state-title">Loading SOHAM Digital Challan workspace...</p>
+                <p className="empty-state-title">Loading Fabriq Billing workspace...</p>
               </div>
             </div>
           ) : (
